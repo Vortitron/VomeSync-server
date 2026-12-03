@@ -1,8 +1,9 @@
 // =============================================================================
 // VomeSync server — LIVE auto-deploy
 //
-// On every push to main, run CI, wait for an operator click in *this* job,
-// then hand off to vomesync-deploy with TARGET=live and SKIP_APPROVAL.
+// On every push to main, run CI, then (only when SKIP_APPROVAL is unticked;
+// it is ticked by default since 2026-12-03) wait for an operator click in
+// *this* job, then hand off to vomesync-deploy with TARGET=live and SKIP_APPROVAL.
 //
 // The approval lives here, not in vomesync-deploy: that job is shared with
 // DEV and is serialised (disableConcurrentBuilds), so a LIVE build parked at
@@ -16,16 +17,22 @@
 // APPROVAL_NOTIFY_EMAIL in the Jenkins environment (jenkins/.env in the
 // VomeHome repo) to switch it on; unset, it says so once and stays quiet.
 void notifyApprovalPending(String what) {
+	sendNotice("Approve: ${what}",
+		"A deploy is waiting for you.\\n\\n${what}\\n\\nApprove or abort: ${env.BUILD_URL}input/\\n")
+}
+
+// The same email after the fact: what went live with no click, and what
+// failed while nobody was watching.
+void sendNotice(String subject, String body) {
 	String to = env.APPROVAL_NOTIFY_EMAIL
 	if (!to?.trim()) {
 		echo 'APPROVAL_NOTIFY_EMAIL is not set, so no approval email was sent. Add it to jenkins/.env.'
 		return
 	}
 	try {
-		String body = "A deploy is waiting for you.\\n\\n${what}\\n\\nApprove or abort: ${env.BUILD_URL}input/\\n"
 		writeFile file: 'approval-mail.json', text: (
 			'{"sender":"noreply@vome.io","to":["' + to.trim() + '"],' +
-			'"subject":"Approve: ' + what + '","text_body":"' + body + '"}'
+			'"subject":"' + subject + '","text_body":"' + body + '"}'
 		)
 		withCredentials([string(credentialsId: 'portal-smtp2go-api-key', variable: 'SMTP_KEY')]) {
 			sh '''
@@ -72,8 +79,8 @@ pipeline {
 		)
 		booleanParam(
 			name: 'SKIP_APPROVAL',
-			defaultValue: false,
-			description: 'Bypass the manual LIVE approval click. Only set true when GitHub branch protection (PR review + green CI) is enforced on main.'
+			defaultValue: true,
+			description: 'Skip the manual LIVE approval click (the default since 2026-12-03: the owner clicked without reading, so it guarded nothing). Untick to make one build wait. CI still runs first, and an email follows every live deploy.'
 		)
 	}
 
@@ -139,9 +146,17 @@ pipeline {
 	post {
 		success {
 			echo "Auto-deploy ${env.DEPLOY_SHA} → LIVE succeeded."
+			script {
+				if (params.SKIP_APPROVAL) {
+					sendNotice("Live: VomeSync ${env.DEPLOY_SHA}",
+						"VomeSync ${env.DEPLOY_SHA} is live on sync.vome.io.\\n\\nNo approval click: CI passed and it deployed. Build: ${env.BUILD_URL}\\n")
+				}
+			}
 		}
 		failure {
 			echo "Auto-deploy ${env.DEPLOY_SHA} → LIVE FAILED — sync.vome.io may still be on the previous commit."
+			sendNotice("FAILED: VomeSync ${env.DEPLOY_SHA} to live",
+				"VomeSync ${env.DEPLOY_SHA} did not deploy to live. sync.vome.io may still be on the previous commit.\\n\\nBuild: ${env.BUILD_URL}console\\n")
 		}
 	}
 }
