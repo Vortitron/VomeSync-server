@@ -1,6 +1,30 @@
 # To do, soon: TTN sensors as catalogue switches
 
-Owner's call, 26 Oct 2026: put this on the soon pile. Nothing is built yet.
+Owner's call, 26 Oct 2026: put this on the soon pile.
+
+## Status, 3 Dec 2026: the observer is built, no sensor yet
+
+The polled `ttn` source is in `catalogue/lib/ttn.js`, wired into `lib/sources.js` and `lib/validate.js`, documented in `catalogue/README.md`, and tested in `webserver/tests/unit/catalogue-ttn.test.js` against a recorded Storage answer. No listing uses it yet, so it changes nothing until a sensor is added.
+
+Decisions made where this plan left them open, all on the cautious side:
+
+- **Polled, not pushed.** No webhook endpoint. Five-minute latency is fine for mailbox, leak and level sensors.
+- **The sensor is described in the listing** (`schedule.ttn`), not in code. Adding a sensor is a `switches.json` edit plus a key in `docker/.env`. The `ttn` block never leaves the host: only `params` are published.
+- **Sandbox clusters only** (`eu1`, `nam1`, `au1`). Things Stack Cloud tenants are refused until someone adds their host on purpose, which is the moment the commercial question has to be answered.
+- **Published params are minimal:** the field's value, `receivedAt` and up to four chosen readings. No app or device id, no gateway, RSSI or location.
+- **Missing data holds the last state.** No uplink in the window, no `decoded_payload`, or a missing field all count as a failed fetch, so the listing keeps its state until `staleAfterHours`, then goes OFF.
+- **The free watch limit is unchanged.** Public catalogue switches still count toward a free home's 10. Revisit only if LoRa listings multiply.
+
+Before building more, note that HA 2026.11 added core "The Things Network" and "LoRaWAN" integrations. A sensor already in a Vome home could feed an ordinary home-owned VomeSync switch with no catalogue code at all. The catalogue source is for showcase listings that no single home owns.
+
+### What's left (needs the owner)
+
+1. Pick the showcase sensor and check coverage at the test house on TTN Mapper. A TTIG gateway may be needed.
+2. Make the TTN application on the Sandbox (`eu1`), register the device, add a payload formatter, and **enable the Storage Integration**.
+3. Make an API key with only "Read application traffic" rights and put it in `/var/www/VomeSync-server/docker/.env` as `TTN_<NAME>_API_KEY`.
+4. Add the listing to `switches.json` (see the README example), run `node catalogue/cli.js observe --dry-run --only <id>` to see it read, then `apply`.
+
+The original plan follows.
 
 ## The idea
 

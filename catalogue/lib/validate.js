@@ -17,6 +17,7 @@ const MAX_LOCATION_LENGTH = 100;
 const MAX_URL_LENGTH = 500;
 const { SOURCE_IDS } = require('./sources');
 const { MIN_STALE_AFTER_HOURS, MAX_STALE_AFTER_HOURS } = require('./stale');
+const { validateTtnSpec } = require('./ttn');
 
 const SCHEDULE_KINDS = Object.freeze([
 	'manual',
@@ -70,6 +71,11 @@ function validateSchedule(schedule, id) {
 	if (schedule.kind === 'observe') {
 		if (typeof schedule.source !== 'string' || !SOURCE_IDS.includes(schedule.source)) {
 			throw new Error(`${id}: observe schedule needs a known source`);
+		}
+		if (schedule.source === 'ttn') {
+			validateTtnSpec(schedule.ttn, id);
+		} else if (Object.prototype.hasOwnProperty.call(schedule, 'ttn')) {
+			throw new Error(`${id}: schedule.ttn is only for the ttn source`);
 		}
 		if (Object.prototype.hasOwnProperty.call(schedule, 'staleAfterHours')) {
 			const hours = Number(schedule.staleAfterHours);

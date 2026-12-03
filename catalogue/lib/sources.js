@@ -9,6 +9,7 @@ const { fetchText, fetchJson } = require('./http');
 const { OFFICES } = require('./offices');
 const { extraDutchBridgeSpecs } = require('./dutch-bridges');
 const { extraUptimeSpecs, observeUptime } = require('./uptime');
+const { observeTtn } = require('./ttn');
 
 const TOWER_LIFT_MS = 15 * 60 * 1000;
 const SWEDEN_POLLS_CLOSE_MS = Date.parse('2026-09-13T18:00:00Z');
@@ -613,7 +614,11 @@ const OBSERVERS = Object.freeze({
 			}
 		};
 	},
-	...uptimeObservers()
+	...uptimeObservers(),
+	// LoRaWAN sensors: the listing's own schedule.ttn says which device and field.
+	ttn(options) {
+		return observeTtn(options.entry, options);
+	}
 });
 
 const SOURCE_IDS = Object.freeze(Object.keys(OBSERVERS));
@@ -625,7 +630,7 @@ async function observeEntry(entry, options = {}) {
 		throw new Error(`${entry.id}: unknown observe source ${source}`);
 	}
 	const now = options.now || new Date();
-	return observer({ ...options, now });
+	return observer({ ...options, now, entry });
 }
 
 module.exports = {

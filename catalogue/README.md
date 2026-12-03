@@ -56,6 +56,7 @@ node catalogue/cli.js purge-debris
 | `lib/dutch-bridges.js` | Extra isdetunnelopen.nl movable spans. |
 | `lib/live-listings.js` | Extra offices, bridges, live events, AliExpress tentpole windows, and IsUp status lamps. |
 | `lib/aliexpress-sales.js` | UTC windows for Anniversary, Summer, 11.11 and 12.12, plus Choice Day as the first seven UTC days of each month. Not a live scrape: Open Platform wants a business account, the storefront bot-walls us, and MTOP needs signed browser cookies. |
+| `lib/ttn.js` | The Things Network (LoRaWAN) sensors: reads the newest stored uplink and maps one decoded field to ON/OFF. See below. |
 | `lib/uptime.js` | IsUp observers. Statuspage JSON, Slack current, Google Workspace/Cloud incidents. ON only while the vendor says operational. |
 | `append-live-listings.js` | Idempotent merge of those extras into `switches.json`. |
 | `lib/observe.js` | Fetch each source; short outages keep last state, then force OFF. |
@@ -119,6 +120,36 @@ Orbital launch is observed every 30 minutes. Launch Library answers a five-minut
 `node catalogue/cli.js seo` writes `website/sitemap.xml` and one HTML file per public switch so each `/switch/<uid>` URL has its own title. The five-minute observe timer runs it afterwards. Those files are generated, not committed.
 
 Atlantic and Pacific hurricanes come from the National Hurricane Center current-storms feed. Only classification `HU` in basins `al`, `ep`, and `cp` is ON. England severe flood warnings are Environment Agency severity level 1. Sonos, Plex, SmartThings, Ecobee, and Ring use the same Statuspage rule as the other IsUp lamps.
+
+## LoRaWAN sensors (The Things Network)
+
+A sensor on The Things Network becomes a listing with `source: "ttn"` and a `ttn` block in its schedule:
+
+```json
+"schedule": {
+  "kind": "observe",
+  "source": "ttn",
+  "state": false,
+  "staleAfterHours": 6,
+  "ttn": {
+    "cluster": "eu1",
+    "app": "vome-showcase",
+    "device": "mailbox-1",
+    "keyEnv": "TTN_VOME_SHOWCASE_API_KEY",
+    "field": "door_open",
+    "rule": "truthy",
+    "readings": ["battery"]
+  }
+}
+```
+
+- The observer reads the device's newest uplink from the application's **Storage Integration**, so that integration has to be enabled on the TTN application.
+- `rule` is `truthy`, `falsy`, `equals`, `above` or `below`. The last three take a `value`. `truthy` and `falsy` only accept booleans and numbers.
+- `field` and `readings` are `decoded_payload` fields, with dots for nesting. The application needs a payload formatter. `readings` go out in `params` with `value` and `receivedAt`, up to four of them. Nothing else from the uplink is published: no app or device id, no gateway, no location.
+- `staleAfterHours` must be longer than the sensor's uplink interval. A sensor that only reports on change needs a heartbeat uplink, or it goes OFF once stale. The observer only asks for uplinks inside that window, capped at the Sandbox's 24 hours of storage.
+- **The API key never goes in `switches.json`.** Put it in `docker/.env`, which the observe units load, under the name given in `keyEnv`. The name must look like `TTN_<NAME>_API_KEY`. Use a key with only "Read application traffic" rights. Error text (which a stale listing publishes in `params.lastError`) has the key scrubbed.
+- Only the Sandbox clusters (`eu1`, `nam1`, `au1`) are allowed. The Sandbox is non-commercial and small-scale, so it is for Vome's own showcase sensors. Anything run for paying customers belongs on The Things Stack Cloud, which needs its tenant host added in `lib/ttn.js` first.
+- Watching one of these counts toward a free home's 10 watched switches, like any other public catalogue switch.
 
 ## Tests
 
