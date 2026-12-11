@@ -81,6 +81,16 @@ class RelayManager {
 		this.streams = new Map();
 		// Injectable so tests don't need a live portal.
 		this.verifyFn = (secret) => relayPortal.verifySecret(secret);
+		// Called with the server_id each time a link connects (the version
+		// shield probes the home's Core then: proxy/haProbe.js).
+		this.connectListeners = [];
+	}
+
+	/** Run `fn(serverId)` whenever a relay link connects. */
+	onConnect(fn) {
+		if (typeof fn === 'function') {
+			this.connectListeners.push(fn);
+		}
 	}
 
 	initialize(opts = {}) {
@@ -152,6 +162,13 @@ class RelayManager {
 				conn.lastActivity = Date.now();
 			}
 		});
+		for (const fn of this.connectListeners) {
+			try {
+				fn(serverId);
+			} catch (err) {
+				logger.warn(`Relay connect listener failed for ${serverId}:`, err.message || err);
+			}
+		}
 	}
 
 	handleMessage(serverId, message) {

@@ -104,6 +104,14 @@ const config = {
 		// (webhook pass-through / open companion-app access). Same shared
 		// secret as portalVerifyUrl; misses fail closed to cookie-only.
 		forwardPolicyUrl: process.env.RELAY_FORWARD_POLICY_URL || 'https://vome.io/api/internal/relay/forward-policy',
+		// Portal endpoint told each home's Home Assistant version as the
+		// version shield learns it (proxy/haShield.js).  Same shared secret;
+		// unset stops reporting, never requests.
+		// Unset, it sits beside the forward-policy endpoint, so a lane whose
+		// compose predates this variable still reports to its own portal.
+		haVersionUrl: process.env.RELAY_HA_VERSION_URL
+			|| String(process.env.RELAY_FORWARD_POLICY_URL || 'https://vome.io/api/internal/relay/forward-policy')
+				.replace(/\/forward-policy$/, '/ha-version'),
 		// ── End-to-end remote access (e2e/sniRouter.js) ─────────────────────
 		// `host:port` to accept raw TLS on (the second IP's :443, published
 		// by Docker). Empty = off. TLS ends in the home; nothing here holds a key.
@@ -184,6 +192,19 @@ const config = {
 		forwardTrustedProxies: process.env.RELAY_FORWARD_TRUSTED_PROXIES
 			? process.env.RELAY_FORWARD_TRUSTED_PROXIES.split(',').map((s) => s.trim()).filter(Boolean)
 			: []
+	},
+	// ── Home Assistant version shield (proxy/haShield.js) ─────────────────
+	// Homes on a Core older than minHaVersion (or whose version is not yet
+	// known) only take cookie-less requests that cannot reach Core's JSON
+	// parsing, or from an address that recently renewed a sign-in.  Requests
+	// carrying a Vome cookie, and device-key hostnames, are never affected.
+	shield: {
+		enabled: parseEnvFlag(process.env.SHIELD_ENABLED, true),
+		minHaVersion: String(process.env.SHIELD_MIN_HA_VERSION || '2026.12.2').trim(),
+		// How long an address stays vouched after it last proved itself.
+		vouchTtlMs: parsePositiveInt(process.env.SHIELD_VOUCH_TTL_MS, 12 * 3600 * 1000) || 12 * 3600 * 1000,
+		// How often every known home's version is probed again.
+		probeIntervalMs: parsePositiveInt(process.env.SHIELD_PROBE_INTERVAL_MS, 6 * 3600 * 1000) || 6 * 3600 * 1000
 	},
 	analytics: {
 		enabled: process.env.ENABLE_ANALYTICS === 'true',

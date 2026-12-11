@@ -103,6 +103,12 @@ services:
       # domains to it. Published on loopback only — reached via nginx, never
       # the public internet.
       - FORWARD_PORT=${FORWARD_PORT:-8099}
+      # Home Assistant version shield (src/proxy/haShield.js): homes on a Core
+      # older than the minimum only take cookie-less requests that cannot reach
+      # its JSON parsing. Versions learnt are reported to the portal.
+      - SHIELD_ENABLED=${SHIELD_ENABLED:-true}
+      - SHIELD_MIN_HA_VERSION=${SHIELD_MIN_HA_VERSION:-2026.12.2}
+      - RELAY_HA_VERSION_URL=${RELAY_HA_VERSION_URL:-https://vome.io/api/internal/relay/ha-version}
       # End-to-end router (src/e2e/sniRouter.js), off unless the host's .env
       # sets E2E_LISTEN_LIVE. The live router fronts 95.216.77.207:443 and
       # passes staging's names (E2E_FORWARDS_LIVE) on to the dev router.
@@ -233,6 +239,9 @@ services:
       # vome.io, which dropped the events (it does not know these homes).
       - RELAY_ACCESS_EVENTS_URL=${RELAY_ACCESS_EVENTS_URL_DEV:-https://staging.vome.io/api/internal/relay/access-events}
       - RELAY_FORWARD_POLICY_URL=${RELAY_FORWARD_POLICY_URL_DEV:-https://staging.vome.io/api/internal/relay/forward-policy}
+      - SHIELD_ENABLED=${SHIELD_ENABLED_DEV:-true}
+      - SHIELD_MIN_HA_VERSION=${SHIELD_MIN_HA_VERSION_DEV:-2026.12.2}
+      - RELAY_HA_VERSION_URL=${RELAY_HA_VERSION_URL_DEV:-https://staging.vome.io/api/internal/relay/ha-version}
     ports:
       - "${VOMESYNC_API_DEV_HOST_PORT:-3091}:3091"
       - "${VOMESYNC_WS_DEV_HOST_PORT:-3002}:3002"

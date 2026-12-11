@@ -48,6 +48,13 @@
  * it can reach the home (see limitUnauthenticated).  Without that, `open` mode
  * hands an attacker who learns the hostname an unmetered channel to HA's login
  * form.  Cookie-bearing requests skip it: Vome already vouched for them.
+ *
+ * The version shield (./haShield, ./haProbe) narrows the cookie-less door
+ * further for a home whose Home Assistant is older than the release that
+ * dropped orjson (2026.12.2), or whose version is not yet known.  It only
+ * touches requests admitted *without* the cookie by `open` or `webhooks`;
+ * cookie-bearing requests and device-key hostnames are as before.  See
+ * shieldVerdict for the table.
  */
 const WebSocket = require('ws');
 const logger = require('../utils/logger');
@@ -60,6 +67,8 @@ const relayBridge = require('../websocket/relayBridge');
 const directUpstream = require('./directUpstream');
 const accessEventsFactory = require('../utils/accessEvents');
 const authManager = require('../utils/auth');
+const haShield = require('./haShield');
+const haProbe = require('./haProbe');
 const { abortUpgrade } = require('../websocket/upgradeRouter');
 
 // Friendly-host forwarding policy cache: a webhook burst or an app sync must
@@ -167,6 +176,66 @@ const STATIC_FRONTEND_PATH_RE = new RegExp(
 	+ ')'
 );
 
+/** Home Assistant's token endpoint (refresh-token renewals vouch an address). */
+const TOKEN_PATH = '/auth/token';
+// The keys a refresh-token renewal may carry.  Anything else (notably
+// `action=revoke`, which Core answers 200 whatever the token) is refused, so
+// a 200 here always means a refresh token was valid.
+const REFRESH_FORM_KEYS = new Set(['grant_type', 'refresh_token', 'client_id']);
+
+/**
+ * True when `body` (with this Content-Type) is a plain refresh-token renewal:
+ * urlencoded, each key once, only REFRESH_FORM_KEYS, grant_type=refresh_token
+ * and a non-empty refresh_token.  Core reads this form with aiohttp's form
+ * parser, never JSON, and a refresh token is a random string, not a JWT.
+ */
+function isRefreshTokenForm(contentType, body) {
+	const type = String(contentType || '').split(';')[0].trim().toLowerCase();
+	if (type !== 'application/x-www-form-urlencoded') {
+		return false;
+	}
+	const charset = /;\s*charset=([^;]+)/i.exec(String(contentType || ''));
+	if (charset && !/^"?utf-?8"?$/i.test(charset[1].trim())) {
+		return false;
+	}
+	const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body || '');
+	if (!text || text.length > 8192) {
+		return false;
+	}
+	const params = new URLSearchParams(text);
+	const seen = new Set();
+	for (const [key] of params) {
+		if (seen.has(key) || !REFRESH_FORM_KEYS.has(key)) {
+			return false;
+		}
+		seen.add(key);
+	}
+	return params.get('grant_type') === 'refresh_token' && Boolean(params.get('refresh_token'));
+}
+
+/** True when a token response body actually issued an access token. */
+function issuedAccessToken(bodyB64) {
+	if (!bodyB64) {
+		return false;
+	}
+	try {
+		const data = JSON.parse(Buffer.from(bodyB64, 'base64').toString('utf8'));
+		return Boolean(data && typeof data.access_token === 'string' && data.access_token);
+	} catch (_err) {
+		return false;
+	}
+}
+
+/** True when the request says it carries a body. */
+function hasBody(req) {
+	const h = req.headers || {};
+	if (h['transfer-encoding']) {
+		return true;
+	}
+	const length = h['content-length'];
+	return length !== undefined && String(length).trim() !== '0';
+}
+
 /** True when `path` (query excluded) is an HA frontend/static asset. */
 function isStaticFrontendPath(path) {
 	const portion = String(path || '').split('?', 1)[0];
@@ -264,6 +333,7 @@ function createUiProxy(deps = {}) {
 		|| ((id, action, max, windowMs) => authManager.checkRateLimit(id, action, max, windowMs));
 	const loginGuard = deps.loginGuard || loginGuardFactory.createLoginGuard();
 	const accessEvents = deps.accessEvents || accessEventsFactory.getAccessEvents();
+	const shield = deps.shield || haShield.getShield();
 	const cookieName = config.relay.forwardCookieName;
 	const maxBody = config.relay.forwardMaxBodyBytes;
 	// noServer: the dedicated proxy server's `upgrade` event calls handleUpgrade.
@@ -474,15 +544,107 @@ function createUiProxy(deps = {}) {
 			return {
 				serverId: policy.serverId,
 				keyId: policy.keyId || null,
-				mode: policy.keyId ? 'key' : 'open'
+				mode: policy.keyId ? 'key' : 'open',
+				webhooks: Boolean(policy.webhooks)
 			};
 		}
 		if (policy.webhooks
 			&& WEBHOOK_METHODS.has(String(req.method || '').toUpperCase())
 			&& isWebhookPath(req.url)) {
-			return { serverId: policy.serverId, mode: 'webhook' };
+			return { serverId: policy.serverId, mode: 'webhook', webhooks: true };
 		}
 		return null;
+	}
+
+	/**
+	 * The id whose Home Assistant answers this request: the CHAP route when
+	 * the home has moved, else the home itself.  Versions are kept by it.
+	 */
+	async function answeringId(req, access) {
+		const upstream = await upstreamFor(req);
+		if (upstream.kind === 'direct' && upstream.target) {
+			shield.noteDirect(access.serverId, upstream.target);
+		}
+		return upstream.routeId || access.serverId;
+	}
+
+	/**
+	 * Whether the version shield lets a cookie-less request through.
+	 *
+	 * Called only for requests admitted by `open` or `webhooks` (never a
+	 * cookie, never a device key).  For a home on a fixed Core it is a no-op.
+	 * Otherwise, in order:
+	 *
+	 *   - an address vouched for this home (a refresh-token renewal or a Vome
+	 *     cookie from it in the last 12 h, sliding) is admitted as today;
+	 *   - `/api/webhook/<id>` is admitted where it is today: ids are
+	 *     high-entropy secrets, and the phone app reports sensors through them;
+	 *   - GET/HEAD with no body, no `Authorization` and no `authSig` (the
+	 *     frontend, static files, the manifest) is admitted: none of it reaches
+	 *     Core's JSON parsing.  A fresh browser arriving at `/auth/authorize`
+	 *     is sent to the gate instead: the login form behind it would only
+	 *     fail on its first POST;
+	 *   - `POST /auth/token` that is a plain refresh-token renewal is admitted
+	 *     and, if Core issues a token, vouches the address;
+	 *   - everything else is refused.
+	 *
+	 * Returns `{ admit: true, refresh }` or `{ admit: false, reason, gate }`.
+	 */
+	async function shieldVerdict(req, access, bodyPromise) {
+		const ip = clientIp(req);
+		const method = String(req.method || '').toUpperCase();
+		const [path, query = ''] = String(req.url || '').split('?');
+		let refresh = false;
+		if (method === 'POST' && path === TOKEN_PATH) {
+			const collected = await bodyPromise;
+			refresh = !collected.error && !collected.tooLarge
+				&& isRefreshTokenForm((req.headers || {})['content-type'], collected.body);
+		}
+		const id = await answeringId(req, access);
+		if (!shield.isShielded(id)) {
+			return { admit: true, refresh };
+		}
+		if (!shield.versionOf(id)) {
+			// Unknown is shielded, but a probe may know better in a moment
+			// (a restart forgets every version).
+			await shield.ensureKnown(id);
+			if (!shield.isShielded(id)) {
+				return { admit: true, refresh };
+			}
+		}
+		if (shield.isVouched(access.serverId, ip)) {
+			return { admit: true, refresh };
+		}
+		if (isWebhookPath(req.url) && WEBHOOK_METHODS.has(method)
+			&& (access.mode === 'webhook' || access.webhooks || access.mode === 'open')) {
+			return { admit: true, refresh: false };
+		}
+		if (refresh) {
+			return { admit: true, refresh };
+		}
+		const headers = req.headers || {};
+		if ((method === 'GET' || method === 'HEAD') && !hasBody(req)
+			&& !headers.authorization && !/(^|&)authSig=/.test(query)) {
+			if (path === '/auth/authorize' && isArrival(req)) {
+				return { admit: false, reason: 'Home Assistant sign-in page', gate: true };
+			}
+			return { admit: true, refresh: false };
+		}
+		let reason = 'Request needs a signed-in device';
+		if (headers.authorization) {
+			reason = 'Request carried a Home Assistant token';
+		} else if (loginGuardFactory.isLoginFlowRequest(req.method, req.url)) {
+			reason = 'Home Assistant sign-in';
+		} else if (path === TOKEN_PATH) {
+			reason = 'Token request that was not a renewal';
+		}
+		return { admit: false, reason, gate: isArrival(req) };
+	}
+
+	/** The gate address, with `reason=shield` when the shield sent them. */
+	function gateUrl(req, { shielded = false } = {}) {
+		const base = `${config.relay.forwardAuthoriseUrl}?host=${encodeURIComponent(originalHost(req))}`;
+		return shielded ? `${base}&reason=shield` : base;
 	}
 
 	/**
@@ -547,6 +709,32 @@ function createUiProxy(deps = {}) {
 				access = null;
 			}
 		}
+		if (access && vouched) {
+			// A Vome session from this address vouches for it when it comes
+			// back without the cookie (the phone app, a second tab).
+			shield.vouch(access.serverId, clientIp(req));
+		}
+		let refreshCandidate = false;
+		if (access && !vouched && access.mode !== 'key') {
+			const verdict = await shieldVerdict(req, access, bodyPromise);
+			if (!verdict.admit) {
+				report(req, access.serverId, 'shield_refused', {
+					outcome: 'denied', detail: verdict.reason
+				});
+				if (verdict.gate) {
+					res.writeHead(302, {
+						Location: gateUrl(req, { shielded: true }),
+						'Content-Type': 'text/plain; charset=utf-8'
+					});
+					res.end(shield.message());
+					return;
+				}
+				res.writeHead(401, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify({ message: shield.message() }));
+				return;
+			}
+			refreshCandidate = verdict.refresh;
+		}
 		// Only the login endpoints are barred, not the whole instance: a block
 		// keyed on an address that may be a household's shared NAT should stop
 		// the guessing, not cut everyone behind it off from their own home.
@@ -570,7 +758,7 @@ function createUiProxy(deps = {}) {
 			// The gate, not a bare sign-in: it can also offer the home's own
 			// door password, which is the only way in for a visitor who has no
 			// Vome account and never will (portal /remote/gate).
-			const dest = `${config.relay.forwardAuthoriseUrl}?host=${encodeURIComponent(originalHost(req))}`;
+			const dest = gateUrl(req);
 			if (isArrival(req)) {
 				const policy = await policyFor(originalHost(req));
 				report(req, policy && policy.serverId, 'gate_shown', { outcome: 'denied' });
@@ -613,10 +801,13 @@ function createUiProxy(deps = {}) {
 			const result = await directUpstream.forwardHttp(upstream.target, req, res, {
 				headers,
 				body: collected.body,
-				classify: Boolean(isLoginFlow)
+				classify: Boolean(isLoginFlow || refreshCandidate)
 			});
 			if (result && isLoginFlow) {
 				await observeLogin(req, access, vouched, result.status, result.bodyB64);
+			}
+			if (result && refreshCandidate) {
+				observeRefresh(req, access, result.status, result.bodyB64);
 			}
 			if (result) {
 				reportRejection(req, access, vouched, result.status);
@@ -653,6 +844,9 @@ function createUiProxy(deps = {}) {
 		}
 		if (isLoginFlow) {
 			await observeLogin(req, access, vouched, result.status, result.bodyB64);
+		}
+		if (refreshCandidate && !result.streaming) {
+			observeRefresh(req, access, result.status, result.bodyB64);
 		}
 		reportRejection(req, access, vouched, result.status);
 		// A response arriving in pieces is written out as it comes: its
@@ -723,6 +917,24 @@ function createUiProxy(deps = {}) {
 	}
 
 	/**
+	 * A refresh-token renewal Core accepted vouches the address for this home.
+	 *
+	 * Only a 200 that actually carries an access token counts: whoever sent
+	 * it held a refresh token for this home, which an attacker does not.
+	 */
+	function observeRefresh(req, access, status, bodyB64) {
+		if (status !== 200 || !issuedAccessToken(bodyB64)) {
+			return;
+		}
+		if (shield.vouch(access.serverId, clientIp(req))) {
+			report(req, access.serverId, 'shield_vouched', {
+				outcome: 'allowed',
+				detail: 'Renewed a Home Assistant sign-in; this address is trusted for 12 hours'
+			});
+		}
+	}
+
+	/**
 	 * Classify a login-flow response and act on it: count it against the
 	 * brute-force guard, and tell the owner.
 	 *
@@ -775,15 +987,35 @@ function createUiProxy(deps = {}) {
 			try {
 				const policy = await policyFor(originalHost(req));
 				if (policy && policy.open) {
-					access = { serverId: policy.serverId, keyId: policy.keyId || null };
+					access = { serverId: policy.serverId, keyId: policy.keyId || null, cookieless: true };
 				}
 			} catch (err) {
 				logger.error('Forward policy check failed:', err.message || err);
 			}
+		} else {
+			shield.vouch(access.serverId, clientIp(req));
 		}
 		if (!access) {
 			abortUpgrade(socket, 401, 'Unauthorized');
 			return;
+		}
+		// The frontend socket is where Core parses an access token (its
+		// first `auth` frame) before checking it, so a shielded home only
+		// takes one from a vouched address.  Device keys are as before.
+		if (access.cookieless && !access.keyId) {
+			const id = await answeringId(req, access);
+			if (shield.isShielded(id)) {
+				if (!shield.versionOf(id)) {
+					await shield.ensureKnown(id);
+				}
+				if (shield.isShielded(id) && !shield.isVouched(access.serverId, clientIp(req))) {
+					report(req, access.serverId, 'shield_refused', {
+						outcome: 'denied', detail: 'Live connection from an unrecognised device'
+					});
+					abortUpgrade(socket, 401, 'Unauthorized');
+					return;
+				}
+			}
 		}
 		const upstream = await upstreamFor(req);
 		if (upstream.kind === 'direct') {
@@ -795,7 +1027,10 @@ function createUiProxy(deps = {}) {
 				return;
 			}
 			directUpstream.forwardUpgrade(upstream.target, req, socket, head, {
-				headers: collectRequestHeaders(req, cookieName)
+				headers: collectRequestHeaders(req, cookieName),
+				onGreetingVersion: isHaFrontend
+					? (version) => shield.observe(access.serverId, version, 'passive')
+					: null
 			});
 			return;
 		}
@@ -818,7 +1053,18 @@ function createUiProxy(deps = {}) {
 	 */
 	function bridge(browser, req, serverId) {
 		const headers = collectRequestHeaders(req, cookieName);
-		relayBridge.bridgeSocket(browser, relay, serverId, { path: req.url, headers });
+		const isHaFrontend = String(req.url || '').split('?')[0] === '/api/websocket';
+		relayBridge.bridgeSocket(browser, relay, serverId, { path: req.url, headers }, {
+			// Core's greeting names its version: the shield's passive source.
+			onFirstUpstreamText: isHaFrontend
+				? (text) => {
+					const version = haProbe.versionFromGreeting(text);
+					if (version) {
+						shield.observe(serverId, version, 'passive');
+					}
+				}
+				: undefined
+		});
 	}
 
 	return {
@@ -842,5 +1088,8 @@ module.exports = {
 	VOME_HOP_HEADERS,
 	POLICY_CACHE_TTL_MS,
 	AUTH_PATH_RE,
-	PASS_PARAM
+	PASS_PARAM,
+	isRefreshTokenForm,
+	issuedAccessToken,
+	hasBody
 };

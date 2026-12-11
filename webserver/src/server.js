@@ -16,6 +16,8 @@ const { attachUpgradeRouter } = require('./websocket/upgradeRouter');
 const { createSniRouter } = require('./e2e/sniRouter');
 const { fetchE2eRoute } = require('./utils/relayPortal');
 const { createUiProxy } = require('./proxy/uiProxy');
+const haShield = require('./proxy/haShield');
+const { createProbeScheduler } = require('./proxy/haProbe');
 const apiRoutes = require('./routes/api');
 const internalRoutes = require('./routes/internal-routes');
 
@@ -74,6 +76,7 @@ class VomeSyncServer {
 			// `*.home.vome.io` wildcard at it per-slug via nginx map.d entries.
 			this.createForwardProxy();
 			this.createE2eRouter();
+			this.startVersionShield();
 
 			// Start listening (only after WS is initialised, so readiness checks don't race)
 			await this.startListening();
@@ -233,6 +236,22 @@ class VomeSyncServer {
 	}
 
 	/**
+	 * Learn each home's Home Assistant version (proxy/haProbe.js) for the
+	 * version shield and the portal.  Only where something serves homes: the
+	 * forwarding proxy, or the end-to-end router (whose door the portal
+	 * closes for a vulnerable home, using the versions reported from here).
+	 */
+	startVersionShield() {
+		if (!this.forwardServer && !this.e2eServer) {
+			return;
+		}
+		const shield = haShield.getShield();
+		this.versionProbes = createProbeScheduler({ shield, relayManager });
+		this.versionProbes.start();
+		logger.info(`HA version shield ${shield.enabled ? 'on' : 'off'} (minimum ${shield.minVersion})`);
+	}
+
+	/**
 	 * End-to-end remote access: raw TLS routed by name to a home, which holds
 	 * the only key (e2e/sniRouter.js). Off unless E2E_LISTEN is set.
 	 */
@@ -261,7 +280,7 @@ class VomeSyncServer {
 		if (!config.relay.forwardPort || !config.relay.forwardSecret) {
 			return;
 		}
-		const proxy = createUiProxy({ relayManager });
+		const proxy = createUiProxy({ relayManager, shield: haShield.getShield() });
 		// Handlers are async (policy lookups); a rejection must kill the one
 		// request, never the process.
 		this.forwardServer = http.createServer((req, res) => {

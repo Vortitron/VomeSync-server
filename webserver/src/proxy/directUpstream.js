@@ -31,6 +31,7 @@
 const http = require('http');
 const logger = require('../utils/logger');
 const config = require('../config/config');
+const { watchRawGreeting } = require('./haProbe');
 
 /** Split a stored `host:port` upstream into request options. */
 function parseTarget(target) {
@@ -167,7 +168,7 @@ function forwardHttp(target, req, res, { headers, body = null, classify = null }
  * No frame parsing: the frontend's socket is Home Assistant's business, not
  * ours.
  */
-function forwardUpgrade(target, req, socket, head, { headers } = {}) {
+function forwardUpgrade(target, req, socket, head, { headers, onGreetingVersion = null } = {}) {
 	const parsed = parseTarget(target);
 	if (!parsed) {
 		socket.destroy();
@@ -225,6 +226,11 @@ function forwardUpgrade(target, req, socket, head, { headers } = {}) {
 		}
 		upSocket.on('error', () => socket.destroy());
 		socket.on('error', () => upSocket.destroy());
+		if (typeof onGreetingVersion === 'function') {
+			// Read-only: Core's first frame names its version (the shield
+			// wants it); the bytes still go through the pipe untouched.
+			watchRawGreeting(upSocket, upHead, onGreetingVersion);
+		}
 		upSocket.pipe(socket);
 		socket.pipe(upSocket);
 	});

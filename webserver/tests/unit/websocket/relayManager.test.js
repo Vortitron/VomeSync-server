@@ -324,6 +324,15 @@ describe('RelayManager registry', () => {
 		expect(mgr.connections.size).toBe(1);
 	});
 
+	test('connect listeners hear each link that connects, and cannot break it', () => {
+		const heard = [];
+		mgr.onConnect((id) => heard.push(id));
+		mgr.onConnect(() => { throw new Error('listener bug'); });
+		mgr.handleConnection(fakeSocket(), { relayServerId: 'rly-1' });
+		expect(heard).toEqual(['rly-1']);
+		expect(mgr.isConnected('rly-1')).toBe(true);
+	});
+
 	test('handleConnection without a server id closes the socket', () => {
 		const ws = fakeSocket();
 		mgr.handleConnection(ws, {});

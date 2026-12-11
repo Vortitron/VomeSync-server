@@ -14,6 +14,7 @@ const relayManager = require('../websocket/relayManager');
 const { EsphomeStreamJobs } = require('../websocket/esphomeStream');
 const { StateWatchJobs } = require('../websocket/stateWatch');
 const stateWatches = require('../websocket/stateWatchJobs');
+const haShield = require('../proxy/haShield');
 
 const router = express.Router();
 
@@ -274,6 +275,17 @@ router.get('/relay/status', (req, res) => {
 		return res.status(401).json({ error: 'unauthorized' });
 	}
 	return res.json(relayManager.getStats());
+});
+
+// What the version shield knows: each home's Home Assistant version, where it
+// was learnt, and whether cookie-less requests to it are shielded
+// (proxy/haShield.js).  Read-only; `?server_id=` narrows it to one home.
+router.get('/relay/ha-versions', (req, res) => {
+	if (!authorised(req)) {
+		return res.status(401).json({ error: 'unauthorized' });
+	}
+	const serverId = typeof req.query.server_id === 'string' ? req.query.server_id.trim() : '';
+	return res.json(haShield.getShield().snapshot(serverId || null));
 });
 
 router.post('/relay/disconnect', (req, res) => {
