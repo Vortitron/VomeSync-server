@@ -5,6 +5,9 @@
  * we can drive it with fakes — no real relay socket, portal, or TLS needed.
  */
 process.env.RELAY_FORWARD_SECRET = 'unit-test-forward-secret';
+// These tests describe the door without the version shield; haShield.test.js
+// covers it switched on.
+process.env.SHIELD_ENABLED = 'false';
 
 const { EventEmitter } = require('events');
 const WebSocket = require('ws');

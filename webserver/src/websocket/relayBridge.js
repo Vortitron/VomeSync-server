@@ -19,12 +19,17 @@ const logger = require('../utils/logger');
  * `{ path, headers }` for a browser tunnel, or just `{ path: '/t/<slug>' }`
  * for a bearer-token CLI tunnel with no headers to forward.
  *
+ * `hooks.onFirstUpstreamText(text)` sees the first text frame the home sends
+ * (Core's `auth_required` greeting, which carries its version — see
+ * proxy/haProbe.js).  It only reads; the frame is delivered unchanged.
+ *
  * Returns the generated socketId (useful for logging/tests).
  */
-function bridgeSocket(clientWs, relayManager, serverId, openPayload = {}) {
+function bridgeSocket(clientWs, relayManager, serverId, openPayload = {}, hooks = {}) {
 	const socketId = uuidv4();
 	let acked = false;
 	const queue = [];
+	let firstSeen = typeof hooks.onFirstUpstreamText !== 'function';
 
 	relayManager.registerTunnel(socketId, serverId, {
 		onAck: () => {
@@ -35,6 +40,14 @@ function bridgeSocket(clientWs, relayManager, serverId, openPayload = {}) {
 			queue.length = 0;
 		},
 		onData: (data) => {
+			if (!firstSeen) {
+				firstSeen = true;
+				if (data.text != null) {
+					try {
+						hooks.onFirstUpstreamText(String(data.text));
+					} catch (_err) { /* an observer must never break the bridge */ }
+				}
+			}
 			if (clientWs.readyState !== WebSocket.OPEN) {
 				return;
 			}

@@ -232,3 +232,28 @@ describe('POST /internal/relay/dispatch', () => {
 		expect(res.status).toBe(404);
 	});
 });
+
+describe('GET /internal/relay/ha-versions', () => {
+	const haShield = require('../../../src/proxy/haShield');
+
+	test('401 without the shared secret', async () => {
+		const res = await request(buildApp()).get('/internal/relay/ha-versions');
+		expect(res.status).toBe(401);
+	});
+
+	test('lists each home\'s version and shield state, or one home', async () => {
+		const shield = haShield.getShield();
+		shield.observe('rly-old', '2026.12.1', 'probe');
+		shield.observe('rly-new', '2026.12.2', 'passive');
+		const app = buildApp();
+		const all = await request(app).get('/internal/relay/ha-versions').set('Authorization', `Bearer ${SECRET}`);
+		expect(all.status).toBe(200);
+		expect(all.body.min_version).toBe(config.shield.minHaVersion);
+		const byId = Object.fromEntries(all.body.servers.map((s) => [s.server_id, s]));
+		expect(byId['rly-old']).toMatchObject({ ha_version: '2026.12.1', source: 'probe', shielded: shield.enabled });
+		expect(byId['rly-new']).toMatchObject({ ha_version: '2026.12.2', shielded: false });
+		const one = await request(app).get('/internal/relay/ha-versions?server_id=rly-unknown')
+			.set('Authorization', `Bearer ${SECRET}`);
+		expect(one.body.servers).toEqual([expect.objectContaining({ server_id: 'rly-unknown', ha_version: null })]);
+	});
+});
