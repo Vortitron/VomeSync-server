@@ -208,6 +208,22 @@ describe('shield state', () => {
 		expect(reporter.post).toHaveBeenCalledTimes(4);
 	});
 
+	test('repeats a successful report each probe cycle, not on every sighting', async () => {
+		let t = 0;
+		const reporter = { post: jest.fn(async () => 'ok') };
+		const shield = makeShield({ reporter, now: () => t });
+		shield.observe('a', '2026.12.2', 'probe');
+		await tick();
+		t += 60 * 60 * 1000;
+		shield.observe('a', '2026.12.2', 'passive');
+		await tick();
+		expect(reporter.post).toHaveBeenCalledTimes(1); // an hour later: nothing new
+		t += 5 * 60 * 60 * 1000;
+		shield.observe('a', '2026.12.2', 'probe');
+		await tick();
+		expect(reporter.post).toHaveBeenCalledTimes(2); // next probe cycle: refreshed
+	});
+
 	test('snapshot lists versions and shield state', () => {
 		const shield = makeShield();
 		shield.observe('a', '2026.12.1', 'probe');
