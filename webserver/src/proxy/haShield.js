@@ -96,9 +96,12 @@ function shieldMessage(minimum) {
 }
 
 /**
- * Posts version changes to the portal.  Never throws, never retries into a
- * wall: a failure is remembered and tried again no sooner than `retryMs`,
- * and only when the version is seen again.
+ * Posts versions to the portal.  Never throws, never retries into a wall: a
+ * failure is tried again no sooner than `retryMs`, and a success is repeated
+ * no sooner than `refreshMs`, both only when the version is seen again.  The
+ * refresh keeps the portal's "last seen" current and puts back anything it
+ * missed: on 11 Dec 2026 the first readings went out minutes before the
+ * portal had the endpoint, and nothing would have sent them again.
  */
 function createVersionReporter(deps = {}) {
 	const url = deps.url !== undefined ? deps.url : config.relay.haVersionUrl;
@@ -162,6 +165,8 @@ function createHaShield(deps = {}) {
 	const minVersion = deps.minVersion || shieldConfig.minHaVersion || '2026.12.2';
 	const vouchTtlMs = deps.vouchTtlMs || shieldConfig.vouchTtlMs || 12 * 3600 * 1000;
 	const reportRetryMs = deps.reportRetryMs || 10 * 60 * 1000;
+	// Just under the 6 h probe interval, so every probe cycle refreshes.
+	const reportRefreshMs = deps.reportRefreshMs || 5 * 3600 * 1000;
 	const maxVouches = deps.maxVouches || 50000;
 	const now = deps.now || (() => Date.now());
 	const reporter = deps.reporter || createVersionReporter();
@@ -197,7 +202,8 @@ function createHaShield(deps = {}) {
 
 	function maybeReport(id, version, source, at) {
 		const last = reports.get(id);
-		if (last && last.version === version && (last.ok || at - last.attemptAt < reportRetryMs)) {
+		if (last && last.version === version
+			&& at - last.attemptAt < (last.ok ? reportRefreshMs : reportRetryMs)) {
 			return;
 		}
 		const entry = { version, ok: false, attemptAt: at };
